@@ -1509,3 +1509,106 @@ fn xargs_without_max_procs_is_killed_by_sigusr() {
         assert_eq!(status.signal(), Some(signal as i32));
     }
 }
+
+/// Runs xargs in a session of its own. Its terminal, if any, has `typed`
+/// waiting to be read.
+#[cfg(target_os = "linux")]
+fn run_in_new_session(args: &[&str], input: &str, typed: Option<&str>) -> std::process::Output {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    let terminal = typed.map(|typed| {
+        let pty = nix::pty::openpty(None, None).unwrap();
+        nix::unistd::write(&pty.master, typed.as_bytes()).unwrap();
+        pty
+    });
+    let terminal_fd = terminal.as_ref().map(|pty| pty.slave.as_raw_fd());
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xargs"));
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // SAFETY: setsid() and ioctl() are async-signal-safe.
+    unsafe {
+        command.pre_exec(move || {
+            nix::unistd::setsid()?;
+            if let Some(fd) = terminal_fd {
+                nix::errno::Errno::result(uucore::libc::ioctl(fd, uucore::libc::TIOCSCTTY, 0))?;
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn xargs_open_tty() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "a b\n").unwrap();
+    let path = file.path().to_str().unwrap();
+    let script = "read -r line; echo \"$line:$*\"";
+
+    for (options, stdout) in [
+        (&["-o"][..], "one:a b\n"),
+        (&["--open-tty"], "one:a b\n"),
+        // Each command continues where the one before stopped.
+        (&["-o", "-n1"], "one:a\ntwo:b\n"),
+        (&["-o", "-P2"], "one:a b\n"),
+        (&["-o", "-I{}"], "one:a b\n"),
+        // Without -o, the command would share the stdin of xargs here.
+        (&["-o", "-a", path], "one:a b\n"),
+    ] {
+        let mut args = options.to_vec();
+        args.extend(["sh", "-c", script, "sh"]);
+        if options.contains(&"-I{}") {
+            args.push("{}");
+        }
+        let output = run_in_new_session(&args, "a b\n", Some("one\ntwo\n"));
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{options:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            stdout,
+            "{options:?}"
+        );
+        assert_eq!(output.status.code(), Some(0), "{options:?}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn xargs_open_tty_without_a_terminal() {
+    for args in [
+        &["-o", "echo"][..],
+        &["-o", "-n1", "echo"],
+        &["-o", "-n1", "-P2", "echo"],
+        // Also without a command, when xargs prints the arguments itself.
+        &["-o"],
+    ] {
+        let output = run_in_new_session(args, "a b\n", None);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{args:?}");
+        assert!(
+            stderr.starts_with("Error: Failed to open /dev/tty: "),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(stderr.lines().count(), 1, "{args:?}: {stderr}");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+    }
+
+    // The terminal is only needed once there is a command to run.
+    let output = run_in_new_session(&["-o", "-r", "echo"], "", None);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(0));
+}

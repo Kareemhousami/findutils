@@ -51,6 +51,7 @@ mod options {
     pub const MAX_PROCS: &str = "max-procs";
     pub const NO_RUN_IF_EMPTY: &str = "no-run-if-empty";
     pub const NULL: &str = "null";
+    pub const OPEN_TTY: &str = "open-tty";
     pub const REPLACE: &str = "replace";
     pub const REPLACE_I: &str = "replace-I";
     pub const VERBOSE: &str = "verbose";
@@ -75,6 +76,7 @@ struct Options {
     max_lines: Option<usize>,
     no_run_if_empty: bool,
     null: bool,
+    open_tty: bool,
     replace: Option<String>,
     verbose: bool,
     eof_delimiter: Option<String>,
@@ -436,6 +438,7 @@ struct CommandBuilderOptions {
     limiters: LimiterCollection,
     verbose: bool,
     close_stdin: bool,
+    open_tty: bool,
     replace: Option<String>,
     max_chars: usize,
 }
@@ -464,6 +467,7 @@ impl CommandBuilderOptions {
             limiters,
             verbose: false,
             close_stdin: false,
+            open_tty: false,
             replace,
             max_chars,
         })
@@ -632,6 +636,13 @@ impl RunningCommands {
     }
 }
 
+/// The terminal that controls xargs, whatever its stdin is.
+const TERMINAL: &str = "/dev/tty";
+
+fn open_file(path: &str) -> Result<fs::File, XargsError> {
+    fs::File::open(path).map_err(|e| format!("Failed to open {path}: {}", strip_errno(&e)).into())
+}
+
 struct CommandBuilder<'options> {
     options: &'options CommandBuilderOptions,
     command: Option<ExecCommand>,
@@ -692,7 +703,9 @@ impl CommandBuilder<'_> {
             Some(command) => command,
             None => self.options.command_for(self.replacement.as_deref())?,
         };
-        if self.options.close_stdin {
+        if self.options.open_tty {
+            command.stdin(open_file(TERMINAL)?);
+        } else if self.options.close_stdin {
             command.stdin(Stdio::null());
         }
 
@@ -1582,6 +1595,7 @@ fn normalize_options(options: Options, matches: &clap::ArgMatches) -> Options {
         max_lines,
         no_run_if_empty: options.no_run_if_empty,
         null: options.null,
+        open_tty: options.open_tty,
         replace,
         verbose: options.verbose,
         eof_delimiter,
@@ -1781,6 +1795,13 @@ fn xargs_command() -> clap::Command {
                 .action(ArgAction::SetTrue),
         )
         .arg(
+            Arg::new(options::OPEN_TTY)
+                .short('o')
+                .long(options::OPEN_TTY)
+                .help("Let the commands read from the terminal (/dev/tty) as their stdin")
+                .action(ArgAction::SetTrue),
+        )
+        .arg(
             Arg::new(options::MAX_CHARS)
                 .short('s')
                 .long(options::MAX_CHARS)
@@ -1885,6 +1906,7 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
             .and_then(|option| matches.get_one::<usize>(option).copied()),
         no_run_if_empty: matches.get_flag(options::NO_RUN_IF_EMPTY),
         null: matches.get_flag(options::NULL),
+        open_tty: matches.get_flag(options::OPEN_TTY),
         replace: last_given(&matches, &[options::REPLACE_I, options::REPLACE])
             .and_then(|option| matches.get_one::<String>(option).cloned()),
         verbose: matches.get_flag(options::VERBOSE),
@@ -1924,12 +1946,10 @@ fn do_xargs(args: &[&str]) -> Result<CommandResult, XargsError> {
 
     builder_options.verbose = options.verbose;
     builder_options.close_stdin = options.arg_file.is_none();
+    builder_options.open_tty = options.open_tty;
 
     let args_file: Box<dyn Read + Send> = if let Some(path) = &options.arg_file {
-        Box::new(
-            fs::File::open(path)
-                .map_err(|e| format!("Failed to open {path}: {}", strip_errno(&e)))?,
-        )
+        Box::new(open_file(path)?)
     } else {
         Box::new(io::stdin())
     };
