@@ -4973,3 +4973,33 @@ fn parenthesis_as_argument_before_closing(#[case] name: &str) {
         .no_stderr()
         .stdout_is(format!("{name}\n"));
 }
+
+#[test]
+#[cfg(unix)]
+fn find_xtype_reports_unreachable_target() {
+    with_unreadable_dir("find_xtype_", "locked", |root| {
+        symlink("locked/file", root.join("link")).unwrap();
+        for file_type in ["f", "l"] {
+            ucmd()
+                .current_dir(root)
+                .args(&["link", "-xtype", file_type])
+                .fails_with_code(1)
+                .no_stdout()
+                .stderr_is(format!("{PROGRAM}: 'link': Permission denied\n"));
+        }
+    });
+}
+
+#[test]
+#[cfg(unix)]
+fn find_printf_followed_type_reports_unreachable_target() {
+    with_unreadable_dir("find_printf_", "locked", |root| {
+        symlink("locked/file", root.join("link")).unwrap();
+        ucmd()
+            .current_dir(root)
+            .args(&["link", "-printf", "%y %Y\\n"])
+            .succeeds()
+            .stdout_is("l ?\n")
+            .stderr_is(format!("{PROGRAM}: 'link': Permission denied\n"));
+    });
+}

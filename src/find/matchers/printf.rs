@@ -584,6 +584,7 @@ fn format_directive<'entry>(
     file_info: &'entry WalkEntry,
     starting_point: Option<&'entry Path>,
     directive: &FormatDirective,
+    diagnostics: &mut Vec<String>,
 ) -> Result<Cow<'entry, [u8]>, Box<dyn Error>> {
     let meta = || file_info.metadata();
 
@@ -762,7 +763,11 @@ fn format_directive<'entry>(
                     Ok(meta) => format_non_link_file_type(meta.file_type().into()),
                     Err(e) if e.is_not_found() => 'N',
                     Err(e) if e.is_loop() => 'L',
-                    Err(_) => '?',
+                    Err(e) => {
+                        // GNU find reports this without failing.
+                        diagnostics.push(super::ls::stat_failure_message(&e, file_info));
+                        '?'
+                    }
                 }
             } else {
                 'l'
@@ -812,15 +817,16 @@ impl Printf {
         self
     }
 
-    /// Returns the diagnostic for a directive that could not be formatted, which
-    /// the caller prints once it no longer holds the output.
+    /// Adds the errors from formatting to `diagnostics`, which the caller prints
+    /// once it no longer holds the output.
     fn print(
         &self,
         file_info: &WalkEntry,
         starting_point: Option<&Path>,
         mut out: impl Write,
-    ) -> std::io::Result<Option<String>> {
-        let mut result = Ok(None);
+        diagnostics: &mut Vec<String>,
+    ) -> std::io::Result<()> {
+        let mut result = Ok(());
         for component in &self.format.components {
             match component {
                 FormatComponent::Literal(literal) => write!(out, "{literal}")?,
@@ -846,7 +852,7 @@ impl Printf {
                     precision,
                     justify,
                     flags,
-                } => match format_directive(file_info, starting_point, directive) {
+                } => match format_directive(file_info, starting_point, directive, diagnostics) {
                     Ok(content) => {
                         let content = apply_precision_and_flags(
                             directive, content, *precision, flags, *width, justify,
@@ -862,12 +868,11 @@ impl Printf {
                         }
                     }
                     Err(e) => {
-                        let diagnostic = format!(
+                        diagnostics.push(format!(
                             "Error processing '{}': {}",
                             file_info.path().to_string_lossy(),
                             e
-                        );
-                        result = result.map(|_| Some(diagnostic));
+                        ));
                         break;
                     }
                 },
@@ -899,20 +904,23 @@ impl Printf {
 
 impl Matcher for Printf {
     fn matches(&self, file_info: &WalkEntry, matcher_io: &mut MatcherIO) -> bool {
+        let mut diagnostics = Vec::new();
         let result = if let Some((file, _)) = &self.output_file {
-            self.print(file_info, matcher_io.starting_point, file)
+            self.print(file_info, matcher_io.starting_point, file, &mut diagnostics)
         } else {
             self.print(
                 file_info,
                 matcher_io.starting_point,
                 &mut *matcher_io.deps.get_output().borrow_mut(),
+                &mut diagnostics,
             )
         };
 
-        match result {
-            Ok(Some(diagnostic)) => matcher_io.report(diagnostic),
-            Ok(None) => {}
-            Err(error) => self.handle_output_error(&error, matcher_io),
+        for diagnostic in diagnostics {
+            matcher_io.report(diagnostic);
+        }
+        if let Err(error) = result {
+            self.handle_output_error(&error, matcher_io);
         }
 
         true
@@ -1020,7 +1028,7 @@ mod tests {
             let printf = Printf::new(format, None)?;
             assert_eq!(
                 printf
-                    .print(&abbbc, None, FailingWriter(ErrorKind::Other))
+                    .print(&abbbc, None, FailingWriter(ErrorKind::Other), &mut vec![])
                     .map_err(|error| error.kind()),
                 Err(ErrorKind::Other)
             );
@@ -1047,11 +1055,11 @@ mod tests {
     fn only_backslash_c_flushes_the_output() -> Result<(), Box<dyn Error>> {
         let abbbc = get_dir_entry_for("./test_data/simple", "abbbc");
 
-        for (format, expected) in [("%p\\n", Ok(None)), ("%p\\c", Err(ErrorKind::StorageFull))] {
+        for (format, expected) in [("%p\\n", Ok(())), ("%p\\c", Err(ErrorKind::StorageFull))] {
             let printf = Printf::new(format, None)?;
             assert_eq!(
                 printf
-                    .print(&abbbc, None, FailingFlushWriter)
+                    .print(&abbbc, None, FailingFlushWriter, &mut vec![])
                     .map_err(|error| error.kind()),
                 expected,
                 "format {format:?}"
@@ -1406,7 +1414,9 @@ mod tests {
 
         let matcher = Printf::new("%.3f|%5.2f|%-5.1f|", None).unwrap();
         let mut out = Vec::new();
-        matcher.print(&file_info, None, &mut out).unwrap();
+        matcher
+            .print(&file_info, None, &mut out, &mut vec![])
+            .unwrap();
         assert_eq!(b"\xc3\xa9_|   \xc3\xa9|\xc3    |", out.as_slice());
     }
 
