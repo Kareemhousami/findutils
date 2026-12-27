@@ -1882,10 +1882,6 @@ fn find_printf() {
                 #[cfg(unix)]
                 "link-loop link-loop l L\n",
                 "link-missing missing l N\n",
-                // We can't detect ENOTDIR on non-unix platforms yet.
-                #[cfg(not(unix))]
-                "link-notdir abbbc/x l ?\n",
-                #[cfg(unix)]
                 "link-notdir abbbc/x l N\n",
             ]
             .join(""),

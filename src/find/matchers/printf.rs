@@ -1710,10 +1710,6 @@ mod tests {
                 "l f abbbc",
                 "l d subdir",
                 "l N missing",
-                // We can't detect ENOTDIR on non-unix platforms yet.
-                #[cfg(not(unix))]
-                "l ? abbbc/x",
-                #[cfg(unix)]
                 "l N abbbc/x",
                 #[cfg(unix)]
                 "l L link-loop",
