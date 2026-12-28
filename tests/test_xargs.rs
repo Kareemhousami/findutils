@@ -770,6 +770,72 @@ fn xargs_parallel_more_procs_than_cpus() {
 }
 
 #[test]
+#[cfg(unix)]
+fn xargs_process_slot_var_counts_from_zero() {
+    // One command at a time always runs in slot 0, and an inherited value of
+    // the variable is replaced.
+    for options in [
+        &["--process-slot-var=SLOT", "-n1"][..],
+        &["--process-slot-var", "SLOT", "-n1", "-P1"][..],
+    ] {
+        ucmd()
+            .env("SLOT", "inherited")
+            .args(options)
+            .args(&["sh", "-c", "echo \"$SLOT $0\""])
+            .pipe_in("a b c")
+            .succeeds()
+            .stdout_only("0 a\n0 b\n0 c\n");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_process_slot_var_differs_between_running_commands() {
+    // Each command waits until all three have started, so none can take over
+    // the slot of another one.
+    for procs in ["-P3", "-P0"] {
+        let dir = tempfile::tempdir().unwrap();
+        let result = ucmd()
+            .current_dir(dir.path())
+            .args(&["--process-slot-var=SLOT", procs, "-n1", "sh", "-c"])
+            .arg(
+                "echo \"$SLOT\"; : > \"$0\"; \
+                 while ! [ -e a -a -e b -a -e c ]; do sleep 0.02; done",
+            )
+            .pipe_in("a b c")
+            .timeout(std::time::Duration::from_secs(20))
+            .succeeds();
+        assert_eq!(sorted_lines(&result), ["0", "1", "2"]);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn xargs_process_slot_var_keeps_stdin_and_replacement() {
+    ucmd()
+        .args(&["--process-slot-var=SLOT", "-I{}", "sh", "-c"])
+        .arg("echo \"$SLOT {}\"; cat")
+        .pipe_in("a b\nc\n")
+        .succeeds()
+        .stdout_only("0 a b\n0 c\n");
+}
+
+#[test]
+fn xargs_process_slot_var_rejects_invalid_names() {
+    for (name, error) in [
+        ("A=B", "Variable name must not include '='"),
+        ("", "Variable name must not be empty"),
+    ] {
+        ucmd()
+            .args(&["--process-slot-var", name, "echo"])
+            .pipe_in("a")
+            .fails_with_code(1)
+            .no_stdout()
+            .stderr_contains(error);
+    }
+}
+
+#[test]
 fn xargs_exec_negative_parallel() {
     ucmd()
         .args(&["-P=-1"])
