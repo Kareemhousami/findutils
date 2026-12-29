@@ -4133,6 +4133,28 @@ fn exec_reports_a_command_it_cannot_run_like_gnu() {
 
 #[test]
 #[cfg(unix)]
+fn exec_reports_a_command_killed_by_a_signal() {
+    for action in ["-exec", "-execdir"] {
+        // As for any failed command, only -exec ... + makes find exit with 1.
+        for (end, code) in [(&[";"][..], 0), (&["{}", "+"][..], 1)] {
+            for (script, message) in [
+                ("kill -9 $$", "find: 'sh' terminated by signal 9\n"),
+                ("exit 137", ""),
+            ] {
+                ucmd()
+                    .args(&["./test_data/simple/abbbc", action, "sh", "-c", script])
+                    .args(end)
+                    .run()
+                    .code_is(code)
+                    .no_stdout()
+                    .stderr_is(message);
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn missing_starting_point_is_named_without_os_error() {
     ucmd()
         .args(&["./test_data/simple/abbbc", "xyz.nonexistentDir"])

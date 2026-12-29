@@ -10,7 +10,7 @@ use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::io::{stderr, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 use uucore::error::strip_errno;
 
@@ -51,6 +51,24 @@ fn report_run_error(executable: &str, error: &std::io::Error) {
         strip_errno(error)
     );
 }
+
+/// Report the signal that ended `executable`, if any: its exit status alone does
+/// not tell the user why the command failed.
+#[cfg(unix)]
+fn report_signal(executable: &str, status: ExitStatus) {
+    use std::os::unix::process::ExitStatusExt;
+
+    if let Some(signal) = status.signal() {
+        let _ = writeln!(
+            &mut stderr(),
+            "{}: '{executable}' terminated by signal {signal}",
+            crate::find::program_name()
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn report_signal(_executable: &str, _status: ExitStatus) {}
 
 /// Reject a relative `$PATH` entry, which GNU find refuses for
 /// `-execdir`/`-okdir` since they run the command from the scanned directory.
@@ -162,7 +180,10 @@ impl Matcher for SingleExecMatcher {
             command.current_dir(dir);
         }
         match command.status() {
-            Ok(status) => status.success(),
+            Ok(status) => {
+                report_signal(&resolved_executable.to_string_lossy(), status);
+                status.success()
+            }
             Err(e) => {
                 report_run_error(&resolved_executable.to_string_lossy(), &e);
                 false
@@ -217,6 +238,7 @@ impl MultiExecMatcher {
     fn run_command(&self, command: &mut argmax::Command, matcher_io: &mut MatcherIO) {
         match command.status() {
             Ok(status) => {
+                report_signal(&self.executable, status);
                 if !status.success() {
                     matcher_io.set_exit_code(1);
                 }
