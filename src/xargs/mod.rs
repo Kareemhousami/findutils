@@ -684,7 +684,10 @@ fn ask(prompt: &str) -> Result<bool, XargsError> {
         .map_err(|e| format!("failed to open {TERMINAL} for reading: {}", strip_errno(&e)))?;
     eprint!("{prompt}");
     let mut answer = vec![];
-    if BufReader::new(terminal).read_until(b'\n', &mut answer)? == 0 {
+    let read = BufReader::new(terminal)
+        .read_until(b'\n', &mut answer)
+        .map_err(|e| format!("failed to read from {TERMINAL}: {}", strip_errno(&e)))?;
+    if read == 0 {
         return Err(format!("failed to read from {TERMINAL}: unexpected end of file").into());
     }
     Ok(matches!(answer.first(), Some(b'y' | b'Y')))
