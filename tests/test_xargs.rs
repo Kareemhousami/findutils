@@ -1796,3 +1796,27 @@ fn xargs_interactive_without_an_answer() {
         .starts_with("Error: failed to open /dev/tty for reading: "));
     assert_eq!(output.status.code(), Some(1));
 }
+
+#[test]
+#[cfg(windows)]
+fn xargs_interactive_without_a_console() {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_xargs"))
+        .arg("-p")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(DETACHED_PROCESS)
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"a\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .starts_with("Error: failed to open CONIN$ for reading: "));
+    assert_eq!(output.status.code(), Some(1));
+}

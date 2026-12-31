@@ -675,7 +675,11 @@ impl RunningCommands {
 }
 
 /// Where -p reads the answers from, as stdin supplies the arguments.
+#[cfg(not(windows))]
 const TERMINAL: &str = "/dev/tty";
+/// The input of the console, even if stdin is a pipe.
+#[cfg(windows)]
+const TERMINAL: &str = "CONIN$";
 
 /// Shows `prompt` on stderr and reads a line from the terminal. An answer that
 /// starts with `y` or `Y` means yes, as in GNU xargs.
